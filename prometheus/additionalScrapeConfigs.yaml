@@ -1,0 +1,27 @@
+# Additional Prometheus scrape config for the aiops-quality inference service.
+# Mount this into kube-prometheus-stack via
+#   prometheus.prometheusSpec.additionalScrapeConfigs
+# (or reference it as a Secret). It discovers the FastAPI pods by annotation
+# and scrapes their /metrics endpoint.
+- job_name: aiops-quality
+  metrics_path: /metrics
+  kubernetes_sd_configs:
+    - role: pod
+      namespaces:
+        names:
+          - aiops
+  relabel_configs:
+    # Only scrape pods that opted in via prometheus.io/scrape: "true".
+    - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+      action: keep
+      regex: "true"
+    # Use the pod-declared port for scraping.
+    - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+      action: replace
+      regex: ([^:]+)(?::\d+)?;(\d+)
+      replacement: $1:$2
+      target_label: __address__
+    - source_labels: [__meta_kubernetes_pod_name]
+      target_label: pod
+    - source_labels: [__meta_kubernetes_namespace]
+      target_label: namespace

@@ -1,0 +1,33 @@
+replicaCount: 1
+
+image:
+  repository: registry.gitlab.com/beztapok/aiops-quality-project
+  tag: latest
+  pullPolicy: IfNotPresent
+
+# Container / service port the FastAPI app listens on.
+service:
+  type: ClusterIP
+  port: 8000
+
+# Environment variables passed to the container (drift config, model paths).
+env:
+  MODEL_DIR: /app/model
+  DRIFT_WINDOW: "50"
+  DRIFT_P_VALUE: "0.05"
+  # Optional webhook called when drift is detected (leave empty to just log).
+  DRIFT_WEBHOOK_URL: ""
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+# Expose Prometheus scraping via a ServiceMonitor (kube-prometheus-stack).
+serviceMonitor:
+  enabled: true
+  interval: 15s
+  path: /metrics

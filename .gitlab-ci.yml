@@ -1,0 +1,72 @@
+# GitLab CI for aiops-quality-project.
+#
+# retrain-model: retrain the model on new data, build a fresh Docker image and
+# bump the Helm chart's image tag so ArgoCD auto-syncs the new version.
+# It can be started manually or via a webhook from the inference service when
+# drift is detected.
+
+stages:
+  - retrain
+  - build
+  - deploy
+
+variables:
+  IMAGE: registry.gitlab.com/beztapok/aiops-quality-project
+  TAG: ${CI_COMMIT_SHORT_SHA}
+
+# 1. Retrain the model (mock training is fine) -> produces a new model artifact.
+retrain-model:
+  stage: retrain
+  image: python:3.12-slim
+  rules:
+    # Can be triggered manually (web/API) or by a pipeline webhook event.
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - if: '$CI_PIPELINE_SOURCE == "trigger"'
+    - if: '$CI_PIPELINE_SOURCE == "webhook"'
+    - when: manual
+  script:
+    - pip install --no-cache-dir -r model/requirements.txt
+    - echo "Retraining model on new data..."
+    - python model/train.py
+  artifacts:
+    paths:
+      - model/model.pkl
+      - model/reference.json
+    expire_in: 1 week
+
+# 2. Build a new Docker image containing the freshly trained model.
+build-image:
+  stage: build
+  image: docker:27
+  services:
+    - docker:27-dind
+  needs: ["retrain-model"]
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - if: '$CI_PIPELINE_SOURCE == "trigger"'
+    - if: '$CI_PIPELINE_SOURCE == "webhook"'
+    - when: manual
+  script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+    - docker build -f app/Dockerfile -t "$IMAGE:$TAG" -t "$IMAGE:latest" .
+    - docker push "$IMAGE:$TAG"
+    - docker push "$IMAGE:latest"
+
+# 3. Bump the Helm chart image tag and push it back -> ArgoCD auto-syncs.
+deploy-redeploy:
+  stage: deploy
+  image: alpine:3.20
+  needs: ["build-image"]
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - if: '$CI_PIPELINE_SOURCE == "trigger"'
+    - if: '$CI_PIPELINE_SOURCE == "webhook"'
+    - when: manual
+  script:
+    - apk add --no-cache git sed
+    - git config user.name "beztapok"
+    - git config user.email "beztapok@users.noreply.github.com"
+    - sed -i "s|^\(\s*tag:\).*|\1 \"$TAG\"|" helm/values.yaml
+    - git add helm/values.yaml
+    - 'git commit -m "ci redeploy model image $TAG" || echo "no changes"'
+    - git push "https://oauth2:${GITLAB_PUSH_TOKEN}@${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git" HEAD:${CI_COMMIT_REF_NAME}
